@@ -31,6 +31,82 @@ def load_sample_graph() -> WeightedGraph:
         ("Nagpur", "Kolkata", 1120, 5400, 1200, 4300, 820, 18.0, "Medium", "Rain"),
     ]
 
+    route_metadata = {
+        ("Mumbai", "Pune"): {
+            "region": "West",
+            "terrain": "Urban",
+            "congestion_level": "High",
+        },
+        ("Mumbai", "Surat"): {
+            "region": "West",
+            "terrain": "Coastal",
+            "congestion_level": "High",
+            "infrastructure_quality": "Average",
+        },
+        ("Pune", "Hyderabad"): {
+            "region": "Deccan",
+            "terrain": "Industrial",
+            "congestion_level": "Medium",
+        },
+        ("Pune", "Nagpur"): {
+            "region": "Central",
+            "terrain": "Industrial",
+            "congestion_level": "High",
+        },
+        ("Nashik", "Indore"): {
+            "region": "Central",
+            "terrain": "Plain",
+            "congestion_level": "Low",
+        },
+        ("Indore", "Delhi"): {
+            "region": "North",
+            "terrain": "Plain",
+            "congestion_level": "Medium",
+            "infrastructure_quality": "Average",
+        },
+        ("Ahmedabad", "Delhi"): {
+            "region": "North",
+            "terrain": "Plain",
+            "congestion_level": "Low",
+        },
+        ("Nagpur", "Delhi"): {
+            "region": "North",
+            "terrain": "Plain",
+            "congestion_level": "Medium",
+            "infrastructure_quality": "Average",
+        },
+        ("Bengaluru", "Chennai"): {
+            "region": "South",
+            "terrain": "Urban",
+            "congestion_level": "High",
+        },
+        ("Chennai", "Visakhapatnam"): {
+            "region": "South",
+            "terrain": "Coastal",
+            "congestion_level": "Medium",
+            "port_delay_hr": 1.0,
+        },
+        ("Visakhapatnam", "Kolkata"): {
+            "region": "East",
+            "terrain": "Coastal",
+            "congestion_level": "Medium",
+            "infrastructure_quality": "Average",
+            "port_delay_hr": 1.5,
+        },
+        ("Delhi", "Kolkata"): {
+            "region": "North",
+            "terrain": "Urban",
+            "congestion_level": "High",
+            "infrastructure_quality": "Average",
+        },
+        ("Nagpur", "Kolkata"): {
+            "region": "East",
+            "terrain": "Industrial",
+            "congestion_level": "Medium",
+            "infrastructure_quality": "Average",
+        },
+    }
+
     for (
         source,
         destination,
@@ -43,6 +119,7 @@ def load_sample_graph() -> WeightedGraph:
         traffic,
         weather,
     ) in routes:
+        metadata = route_metadata.get((source, destination), {})
         graph.add_route(
             source,
             destination,
@@ -54,6 +131,7 @@ def load_sample_graph() -> WeightedGraph:
             delivery_time_hr=delivery_time_hr,
             traffic=traffic,
             weather=weather,
+            **metadata,
         )
 
     return graph

@@ -18,6 +18,8 @@ def calculate_route_report(graph: WeightedGraph, route: list[str]) -> dict[str, 
             "transportation_cost": 0.0,
             "warehouse_cost": 0.0,
             "total_cost": 0.0,
+            "route_risk": 0.0,
+            "clearance_delay_hr": 0.0,
             "legs": [],
         }
 
@@ -29,8 +31,11 @@ def calculate_route_report(graph: WeightedGraph, route: list[str]) -> dict[str, 
         "transportation_cost": 0.0,
         "warehouse_cost": 0.0,
         "total_cost": 0.0,
+        "route_risk": 0.0,
+        "clearance_delay_hr": 0.0,
     }
     legs: list[dict[str, Any]] = []
+    leg_risks: list[float] = []
 
     for source, destination in zip(route, route[1:]):
         edge = graph.get_edge(source, destination)
@@ -46,8 +51,18 @@ def calculate_route_report(graph: WeightedGraph, route: list[str]) -> dict[str, 
             "total_cost": edge.total_cost,
             "traffic": edge.traffic,
             "weather": edge.weather,
+            "region": edge.region,
+            "terrain": edge.terrain,
+            "congestion_level": edge.congestion_level,
+            "infrastructure_quality": edge.infrastructure_quality,
+            "international": edge.international,
+            "clearance_delay_hr": edge.total_clearance_delay_hr,
+            "risk_probability": edge.delay_risk,
+            "applied_season": edge.applied_season,
+            "adjustment_notes": list(edge.adjustment_notes),
         }
         legs.append(leg)
+        leg_risks.append(edge.delay_risk)
         totals["distance_km"] += edge.distance_km
         totals["delivery_time_hr"] += edge.delivery_time_hr
         totals["fuel_cost"] += edge.fuel_cost
@@ -55,7 +70,9 @@ def calculate_route_report(graph: WeightedGraph, route: list[str]) -> dict[str, 
         totals["transportation_cost"] += edge.transportation_cost
         totals["warehouse_cost"] += edge.warehouse_cost
         totals["total_cost"] += edge.total_cost
+        totals["clearance_delay_hr"] += edge.total_clearance_delay_hr
 
+    totals["route_risk"] = sum(leg_risks) / len(leg_risks) if leg_risks else 0.0
     return {**totals, "legs": legs}
 
 

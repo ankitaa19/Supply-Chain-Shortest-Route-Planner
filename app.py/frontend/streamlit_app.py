@@ -11,6 +11,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 from supplychain_route_planner.analytics import format_currency, format_route
 from supplychain_route_planner.dijkstra import dijkstra, top_k_routes
+from supplychain_route_planner.graph import SUPPORTED_SEASONS
+from supplychain_route_planner.history import RouteCache
 from supplychain_route_planner.recommendation import DelayPredictor
 from supplychain_route_planner.sample_data import load_sample_graph
 from supplychain_route_planner.visualization import build_network_figure
@@ -33,6 +35,11 @@ def get_predictor():
     return DelayPredictor()
 
 
+@st.cache_resource
+def get_route_cache():
+    return RouteCache()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Supply Chain Route Planner",
@@ -43,6 +50,7 @@ def main() -> None:
 
     graph = get_graph()
     predictor = get_predictor()
+    route_cache = get_route_cache()
     route_label_map = _route_label_map(graph)
 
     st.title("AI-Enhanced Supply Chain Route Planner")
@@ -59,24 +67,45 @@ def main() -> None:
             options=list(route_label_map),
             placeholder="Select unavailable roads",
         )
+        season = st.selectbox(
+            "Season",
+            list(SUPPORTED_SEASONS),
+            index=list(SUPPORTED_SEASONS).index("Summer"),
+        )
+        apply_clearance_delays = st.checkbox("Apply Customs / Port Delays", value=False)
+        apply_region_delays = st.checkbox("Apply Region Delay Rules", value=False)
 
     blocked_routes = [route_label_map[label] for label in blocked_labels]
     metric = METRIC_OPTIONS[metric_label]
+    route_context = {
+        "season": season,
+        "apply_clearance_delays": apply_clearance_delays,
+        "apply_region_delays": apply_region_delays,
+    }
+    conditioned_graph = graph.with_route_conditions(**route_context)
 
     if source == destination:
         st.error("Source and destination must be different warehouses.")
         return
 
     try:
-        best_route = dijkstra(
-            graph,
+        best_route = route_cache.get_or_compute(
+            conditioned_graph,
             source,
             destination,
-            metric=metric,
-            blocked_routes=blocked_routes,
+            metric,
+            blocked_routes,
+            lambda: dijkstra(
+                conditioned_graph,
+                source,
+                destination,
+                metric=metric,
+                blocked_routes=blocked_routes,
+            ),
+            constraints=route_context,
         )
         alternatives = top_k_routes(
-            graph,
+            conditioned_graph,
             source,
             destination,
             metric=metric,
@@ -98,7 +127,7 @@ def main() -> None:
         with left:
             st.subheader("Warehouse Network")
             figure = build_network_figure(
-                graph,
+                conditioned_graph,
                 selected_route=best_route.route,
                 blocked_routes=blocked_routes,
             )
@@ -130,14 +159,14 @@ def main() -> None:
     with ai_tab:
         st.subheader("Smart Recommendation")
         recommendation = predictor.recommend(
-            graph,
+            conditioned_graph,
             selected_route=best_route.route,
             alternatives=[route.route for route in alternatives],
         )
         _render_recommendation(recommendation)
         st.caption(f"ML engine: {recommendation.engine}")
         st.dataframe(
-            _risk_rows(graph, best_route.route, predictor),
+            _risk_rows(conditioned_graph, best_route.route, predictor),
             width="stretch",
             hide_index=True,
         )
@@ -160,6 +189,8 @@ def _render_leg_table(legs: list[dict]) -> None:
             "Distance": f"{leg['distance_km']:.0f} km",
             "Traffic": leg["traffic"],
             "Weather": leg["weather"],
+            "Risk": f"{leg['risk_probability'] * 100:.0f}%",
+            "Adjustments": ", ".join(leg["adjustment_notes"]) or "None",
         }
         for leg in legs
     ]
@@ -196,10 +227,11 @@ def _render_cost_breakdown(report: dict) -> None:
 
 def _render_delivery_breakdown(legs: list[dict]) -> None:
     rows = [
-        {
-            "Leg": f"{leg['from']} -> {leg['to']}",
-            "Time": f"{leg['delivery_time_hr']:.1f} hr",
-        }
+            {
+                "Leg": f"{leg['from']} -> {leg['to']}",
+                "Time": f"{leg['delivery_time_hr']:.1f} hr",
+                "Clearance Delay": f"{leg['clearance_delay_hr']:.1f} hr",
+            }
         for leg in legs
     ]
     st.dataframe(rows, width="stretch", hide_index=True)

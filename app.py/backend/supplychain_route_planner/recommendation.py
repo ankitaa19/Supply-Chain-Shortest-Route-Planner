@@ -73,11 +73,10 @@ class DelayPredictor:
         }
 
         if self.model is not None:
-            label = self.model.predict([features])[0]
-            probability = self._delay_probability(features)
+            probability = max(self._delay_probability(features), edge.delay_risk)
             reason = _reason_from_features(edge, probability)
             return RiskPrediction(
-                label="High Delay" if label == "Yes" else "Low Delay",
+                label="High Delay" if probability >= 0.55 else "Low Delay",
                 probability=probability,
                 reason=reason,
                 engine=self.engine,
@@ -163,7 +162,9 @@ def _fallback_probability(edge: RouteEdge) -> float:
         score += 0.12
     if edge.delivery_time_hr >= 12:
         score += 0.1
-    return min(score, 0.95)
+    if edge.international or edge.total_clearance_delay_hr:
+        score += 0.12
+    return min(max(score, edge.delay_risk), 0.95)
 
 
 def _reason_from_features(edge: RouteEdge, probability: float) -> str:
@@ -174,6 +175,14 @@ def _reason_from_features(edge: RouteEdge, probability: float) -> str:
         reasons.append(edge.weather.lower())
     if edge.distance_km >= 800:
         reasons.append("long-distance leg")
+    if edge.total_clearance_delay_hr:
+        reasons.append("customs or clearance delay")
+    if edge.terrain != "Plain":
+        reasons.append(f"{edge.terrain.lower()} terrain")
+    if edge.congestion_level in {"High", "Severe"}:
+        reasons.append(f"{edge.congestion_level.lower()} congestion")
+    if edge.infrastructure_quality != "Good":
+        reasons.append(f"{edge.infrastructure_quality.lower()} infrastructure")
 
     if not reasons:
         reasons.append("stable traffic and weather")

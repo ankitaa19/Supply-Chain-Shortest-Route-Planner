@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
+
+from .graph import WeightedGraph, normalize_route_key
 
 
 @dataclass
@@ -117,3 +120,96 @@ class RouteHistoryStore:
                 for metric in set(h.metric for h in self._history)
             },
         }
+
+
+class RouteCache:
+    """In-memory route cache keyed by graph state and route constraints."""
+
+    def __init__(self) -> None:
+        self._cache: dict[str, dict[str, Any]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    def get_or_compute(
+        self,
+        graph: WeightedGraph,
+        source: str,
+        destination: str,
+        metric: str,
+        blocked_routes: Iterable[tuple[str, str]] | None,
+        producer: Callable[[], Any],
+        *,
+        constraints: dict[str, Any] | None = None,
+    ):
+        """Return a cached PathResult or compute and store a new one."""
+        key = self.make_key(
+            graph,
+            source,
+            destination,
+            metric,
+            blocked_routes,
+            constraints=constraints,
+        )
+
+        if key in self._cache:
+            self.hits += 1
+            return self._deserialize_result(self._cache[key])
+
+        self.misses += 1
+        result = producer()
+        self._cache[key] = self._serialize_result(result)
+        return result
+
+    def make_key(
+        self,
+        graph: WeightedGraph,
+        source: str,
+        destination: str,
+        metric: str,
+        blocked_routes: Iterable[tuple[str, str]] | None,
+        *,
+        constraints: dict[str, Any] | None = None,
+    ) -> str:
+        normalized_blocked = sorted(
+            normalize_route_key(route_source, route_destination)
+            for route_source, route_destination in blocked_routes or []
+        )
+        payload = {
+            "graph": graph.fingerprint(),
+            "source": source,
+            "destination": destination,
+            "metric": metric,
+            "blocked_routes": normalized_blocked,
+            "constraints": constraints or {},
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    def clear(self) -> None:
+        self._cache.clear()
+        self.hits = 0
+        self.misses = 0
+
+    @property
+    def size(self) -> int:
+        return len(self._cache)
+
+    def stats(self) -> dict[str, int]:
+        return {"size": self.size, "hits": self.hits, "misses": self.misses}
+
+    def _serialize_result(self, result) -> dict[str, Any]:
+        return {
+            "route": list(result.route),
+            "optimized_metric": result.optimized_metric,
+            "optimized_value": result.optimized_value,
+            "report": deepcopy(result.report),
+        }
+
+    def _deserialize_result(self, payload: dict[str, Any]):
+        from .dijkstra import PathResult
+
+        return PathResult(
+            route=list(payload["route"]),
+            optimized_metric=payload["optimized_metric"],
+            optimized_value=payload["optimized_value"],
+            report=deepcopy(payload["report"]),
+        )

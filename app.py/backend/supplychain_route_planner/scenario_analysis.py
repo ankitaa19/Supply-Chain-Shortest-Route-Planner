@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from .dijkstra import dijkstra, PathResult
+from .dijkstra import dijkstra
 from .graph import WeightedGraph
 
 
@@ -31,11 +31,20 @@ def analyze_what_if_blockage(
     destination: str,
     blocked_routes: Iterable[tuple[str, str]],
     metric: str = "cost",
+    season: str = "Summer",
+    apply_clearance_delays: bool = False,
+    apply_region_delays: bool = False,
 ) -> ScenarioResult:
     """Analyze impact of blocking specific routes.
 
     Shows before/after comparison when edges are blocked.
     """
+    graph = graph.with_route_conditions(
+        season=season,
+        apply_clearance_delays=apply_clearance_delays,
+        apply_region_delays=apply_region_delays,
+    )
+
     # Get original best route
     original = dijkstra(
         graph,
@@ -108,11 +117,20 @@ def simulate_budget_constraint(
     destination: str,
     budget: float,
     metric: str = "cost",
+    season: str = "Summer",
+    apply_clearance_delays: bool = False,
+    apply_region_delays: bool = False,
 ) -> dict:
     """Simulate routing with budget constraint.
 
     Returns whether a route exists within budget.
     """
+    graph = graph.with_route_conditions(
+        season=season,
+        apply_clearance_delays=apply_clearance_delays,
+        apply_region_delays=apply_region_delays,
+    )
+
     try:
         result = dijkstra(graph, source, destination, metric=metric)
 
@@ -150,11 +168,19 @@ def compare_scenarios(
     destination: str,
     scenarios: list[dict],
     metric: str = "cost",
+    season: str = "Summer",
+    apply_clearance_delays: bool = False,
+    apply_region_delays: bool = False,
 ) -> list[dict]:
     """Compare multiple what-if scenarios.
 
     Each scenario is {name: str, blocked_routes: list[tuple]}
     """
+    graph = graph.with_route_conditions(
+        season=season,
+        apply_clearance_delays=apply_clearance_delays,
+        apply_region_delays=apply_region_delays,
+    )
     results = []
 
     for scenario in scenarios:

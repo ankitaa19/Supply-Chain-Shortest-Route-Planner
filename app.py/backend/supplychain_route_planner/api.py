@@ -22,6 +22,9 @@ class RouteRequest(BaseModel):
     destination: str
     metric: str = "cost"
     blocked_routes: list[tuple[str, str]] | None = None
+    season: str = "Summer"
+    apply_clearance_delays: bool = False
+    apply_region_delays: bool = False
 
 
 class BatchShipmentRequest(BaseModel):
@@ -76,10 +79,11 @@ def create_api_app(graph_loader):
     from .dijkstra import dijkstra, top_k_routes
     from .batch_planner import batch_plan_routes, ShipmentRequest
     from .scenario_analysis import analyze_what_if_blockage
-    from .history import RouteHistoryStore
+    from .history import RouteCache, RouteHistoryStore
 
     graph = graph_loader()
     history_store = RouteHistoryStore()
+    route_cache = RouteCache()
 
     @app.get("/")
     def read_root():
@@ -104,12 +108,21 @@ def create_api_app(graph_loader):
         Returns the best route based on selected metric (cost, distance, time).
         """
         try:
-            result = dijkstra(
-                graph,
+            conditioned_graph = _conditioned_graph(graph, request)
+            result = route_cache.get_or_compute(
+                conditioned_graph,
                 request.source,
                 request.destination,
-                metric=request.metric,
-                blocked_routes=request.blocked_routes,
+                request.metric,
+                request.blocked_routes,
+                lambda: dijkstra(
+                    conditioned_graph,
+                    request.source,
+                    request.destination,
+                    metric=request.metric,
+                    blocked_routes=request.blocked_routes,
+                ),
+                constraints=_request_constraints(request),
             )
 
             # Store in history
@@ -149,11 +162,14 @@ def create_api_app(graph_loader):
                     metric=s.get("metric", "cost"),
                     budget=s.get("budget"),
                     blocked_routes=s.get("blocked_routes"),
+                    season=s.get("season", "Summer"),
+                    apply_clearance_delays=s.get("apply_clearance_delays", False),
+                    apply_region_delays=s.get("apply_region_delays", False),
                 )
                 for i, s in enumerate(request.shipments)
             ]
 
-            results = batch_plan_routes(graph, shipments)
+            results = batch_plan_routes(graph, shipments, route_cache=route_cache)
 
             return {
                 "shipments": [
@@ -183,8 +199,9 @@ def create_api_app(graph_loader):
         Returns k best alternative routes.
         """
         try:
+            conditioned_graph = _conditioned_graph(graph, request)
             alternatives = top_k_routes(
-                graph,
+                conditioned_graph,
                 request.source,
                 request.destination,
                 metric=request.metric,
@@ -225,6 +242,9 @@ def create_api_app(graph_loader):
                 request.destination,
                 request.blocked_routes,
                 metric=request.metric,
+                season=request.season,
+                apply_clearance_delays=request.apply_clearance_delays,
+                apply_region_delays=request.apply_region_delays,
             )
 
             return {
@@ -267,7 +287,7 @@ def create_api_app(graph_loader):
     @app.get("/api/statistics")
     def get_statistics():
         """Get statistics from route history."""
-        return history_store.get_statistics()
+        return {**history_store.get_statistics(), "route_cache": route_cache.stats()}
 
     @app.get("/api/nodes")
     def get_nodes():
@@ -275,6 +295,22 @@ def create_api_app(graph_loader):
         return {"nodes": sorted(graph.nodes)}
 
     return app
+
+
+def _conditioned_graph(graph, request: RouteRequest):
+    return graph.with_route_conditions(
+        season=request.season,
+        apply_clearance_delays=request.apply_clearance_delays,
+        apply_region_delays=request.apply_region_delays,
+    )
+
+
+def _request_constraints(request: RouteRequest) -> dict[str, Any]:
+    return {
+        "season": request.season,
+        "apply_clearance_delays": request.apply_clearance_delays,
+        "apply_region_delays": request.apply_region_delays,
+    }
 
 
 if __name__ == "__main__":

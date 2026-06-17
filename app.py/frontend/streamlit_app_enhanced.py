@@ -14,6 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from supplychain_route_planner.analytics import format_currency, format_route
 from supplychain_route_planner.dijkstra import dijkstra, top_k_routes
+from supplychain_route_planner.graph import SUPPORTED_SEASONS
 from supplychain_route_planner.recommendation import DelayPredictor
 from supplychain_route_planner.sample_data import load_sample_graph
 from supplychain_route_planner.visualization import build_network_figure
@@ -24,7 +25,7 @@ from supplychain_route_planner.export import (
     export_batch_to_csv,
     generate_pdf_summary,
 )
-from supplychain_route_planner.history import RouteHistoryStore
+from supplychain_route_planner.history import RouteCache, RouteHistoryStore
 
 
 METRIC_OPTIONS = {
@@ -49,6 +50,11 @@ def get_history_store():
     return RouteHistoryStore()
 
 
+@st.cache_resource
+def get_route_cache():
+    return RouteCache()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Supply Chain Route Planner",
@@ -60,6 +66,7 @@ def main() -> None:
     graph = get_graph()
     predictor = get_predictor()
     history_store = get_history_store()
+    route_cache = get_route_cache()
 
     # Main navigation
     st.title("AI-Enhanced Supply Chain Route Planner")
@@ -69,11 +76,11 @@ def main() -> None:
 
     # ==================== TAB 1: Single Route Optimization ====================
     with mode_tabs[0]:
-        single_route_mode(graph, predictor, history_store)
+        single_route_mode(graph, predictor, history_store, route_cache)
 
     # ==================== TAB 2: Batch Route Planning ====================
     with mode_tabs[1]:
-        batch_planning_mode(graph, history_store)
+        batch_planning_mode(graph, history_store, route_cache)
 
     # ==================== TAB 3: What-if Scenario Analysis ====================
     with mode_tabs[2]:
@@ -84,7 +91,7 @@ def main() -> None:
         history_stats_mode(history_store)
 
 
-def single_route_mode(graph, predictor, history_store):
+def single_route_mode(graph, predictor, history_store, route_cache):
     """Single route optimization interface."""
     st.header("Single Route Optimization")
 
@@ -120,6 +127,7 @@ def single_route_mode(graph, predictor, history_store):
         blocked_routes = [route_label_map[label] for label in blocked_labels]
 
         st.divider()
+        route_context = _route_context_controls("single")
 
         # Dynamic rerouting info
         if blocked_labels:
@@ -131,25 +139,42 @@ def single_route_mode(graph, predictor, history_store):
         return
 
     try:
+        conditioned_graph = _conditioned_graph(graph, route_context)
+
         # Apply budget constraint if enabled
         if use_budget and budget:
-            budget_result = simulate_budget_constraint(graph, source, destination, budget, metric)
+            budget_result = simulate_budget_constraint(
+                graph,
+                source,
+                destination,
+                budget,
+                metric,
+                **route_context,
+            )
             if not budget_result["feasible"]:
                 st.warning(budget_result["message"])
                 st.info(f"Best route costs ₹{budget_result['cost']:.0f}")
 
         # Get best route
-        best_route = dijkstra(
-            graph,
+        best_route = route_cache.get_or_compute(
+            conditioned_graph,
             source,
             destination,
-            metric=metric,
-            blocked_routes=blocked_routes,
+            metric,
+            blocked_routes,
+            lambda: dijkstra(
+                conditioned_graph,
+                source,
+                destination,
+                metric=metric,
+                blocked_routes=blocked_routes,
+            ),
+            constraints=route_context,
         )
 
         # Get alternatives
         alternatives = top_k_routes(
-            graph,
+            conditioned_graph,
             source,
             destination,
             metric=metric,
@@ -169,6 +194,7 @@ def single_route_mode(graph, predictor, history_store):
             distance_km=best_route.report["distance_km"],
             budget_used=budget,
             blocked_routes=blocked_routes,
+            note=_route_context_note(route_context),
         )
 
     except ValueError as exc:
@@ -187,6 +213,8 @@ def single_route_mode(graph, predictor, history_store):
         if use_budget and budget:
             remaining = budget - best_route.report["total_cost"]
             st.metric("Budget Remaining", f"₹{remaining:.0f}", delta=f"{(remaining/budget)*100:.0f}%")
+        else:
+            st.metric("Route Risk", f"{best_route.report['route_risk'] * 100:.0f}%")
 
     st.divider()
 
@@ -202,7 +230,7 @@ def single_route_mode(graph, predictor, history_store):
         with col_map:
             st.subheader("Warehouse Network")
             figure = build_network_figure(
-                graph,
+                conditioned_graph,
                 selected_route=best_route.route,
                 blocked_routes=blocked_routes,
             )
@@ -248,7 +276,7 @@ def single_route_mode(graph, predictor, history_store):
     with ai_tab:
         st.subheader("🤖 Delay Risk Analysis")
         recommendation = predictor.recommend(
-            graph,
+            conditioned_graph,
             selected_route=best_route.route,
             alternatives=[route.route for route in alternatives],
         )
@@ -268,7 +296,7 @@ def single_route_mode(graph, predictor, history_store):
         _render_ai_recommendation(recommendation)
 
         st.subheader("Risk by Leg")
-        risk_data = _risk_rows(graph, best_route.route, predictor)
+        risk_data = _risk_rows(conditioned_graph, best_route.route, predictor)
         st.dataframe(risk_data, width="stretch", hide_index=True)
 
     # Export Tab
@@ -303,7 +331,7 @@ def single_route_mode(graph, predictor, history_store):
             st.info("Files are saved to the project directory")
 
 
-def batch_planning_mode(graph, history_store):
+def batch_planning_mode(graph, history_store, route_cache):
     """Batch shipment planning interface."""
     st.header("Batch Route Planning")
 
@@ -320,6 +348,7 @@ def batch_planning_mode(graph, history_store):
     with col2:
         default_metric = st.selectbox("Default Metric", list(METRIC_OPTIONS.keys()))
 
+    route_context = _route_context_controls("batch")
     shipments_data = []
 
     # Input shipment details
@@ -357,12 +386,13 @@ def batch_planning_mode(graph, history_store):
                 destination=s["destination"],
                 metric=s["metric"],
                 budget=s["budget"],
+                **route_context,
             )
             for s in shipments_data
         ]
 
         # Process batch
-        results = batch_plan_routes(graph, requests)
+        results = batch_plan_routes(graph, requests, route_cache=route_cache)
 
         # Display results
         result_data = []
@@ -435,6 +465,7 @@ def whatif_analysis_mode(graph):
         nodes = graph.nodes
 
         scenario_type = st.radio("Analysis Type", ["Route Blockage", "Budget Constraint"], horizontal=True)
+        route_context = _route_context_controls("whatif")
 
     if scenario_type == "Route Blockage":
         col1, col2 = st.columns(2)
@@ -464,6 +495,7 @@ def whatif_analysis_mode(graph):
                     destination,
                     blocked_routes,
                     metric=METRIC_OPTIONS[metric],
+                    **route_context,
                 )
 
                 # Display comparison
@@ -506,6 +538,7 @@ def whatif_analysis_mode(graph):
                 destination,
                 budget,
                 metric=METRIC_OPTIONS[metric],
+                **route_context,
             )
 
             if result["feasible"]:
@@ -618,6 +651,9 @@ def _render_leg_table(legs: list[dict]) -> None:
             "Cost (₹)": f"{leg['total_cost']:.0f}",
             "Traffic": leg["traffic"],
             "Weather": leg["weather"],
+            "Risk": f"{leg['risk_probability'] * 100:.0f}%",
+            "Region": leg["region"],
+            "Adjustments": ", ".join(leg["adjustment_notes"]) or "None",
         }
         for leg in legs
     ]
@@ -641,10 +677,11 @@ def _alternative_rows(routes) -> list[dict]:
 
 def _render_delivery_breakdown(legs: list[dict]) -> None:
     rows = [
-        {
-            "Leg": f"{leg['from']} → {leg['to']}",
-            "Duration (hr)": f"{leg['delivery_time_hr']:.1f}",
-        }
+            {
+                "Leg": f"{leg['from']} → {leg['to']}",
+                "Duration (hr)": f"{leg['delivery_time_hr']:.1f}",
+                "Clearance Delay (hr)": f"{leg['clearance_delay_hr']:.1f}",
+            }
         for leg in legs
     ]
     st.dataframe(rows, width="stretch", hide_index=True)
@@ -662,9 +699,47 @@ def _risk_rows(graph, route: list[str], predictor: DelayPredictor) -> list[dict]
                 "Weather": edge.weather,
                 "Risk": prediction.label,
                 "Probability": f"{prediction.probability * 100:.0f}%",
+                "Region": edge.region,
             }
         )
     return rows
+
+
+def _route_context_controls(key_prefix: str) -> dict:
+    season = st.selectbox(
+        "Season",
+        list(SUPPORTED_SEASONS),
+        index=list(SUPPORTED_SEASONS).index("Summer"),
+        key=f"{key_prefix}_season",
+    )
+    apply_clearance_delays = st.checkbox(
+        "Apply Customs / Port Delays",
+        value=False,
+        key=f"{key_prefix}_clearance",
+    )
+    apply_region_delays = st.checkbox(
+        "Apply Region Delay Rules",
+        value=False,
+        key=f"{key_prefix}_region",
+    )
+    return {
+        "season": season,
+        "apply_clearance_delays": apply_clearance_delays,
+        "apply_region_delays": apply_region_delays,
+    }
+
+
+def _conditioned_graph(graph, route_context: dict):
+    return graph.with_route_conditions(**route_context)
+
+
+def _route_context_note(route_context: dict) -> str:
+    enabled = [route_context["season"]]
+    if route_context["apply_clearance_delays"]:
+        enabled.append("customs/port delays")
+    if route_context["apply_region_delays"]:
+        enabled.append("region rules")
+    return "Conditions: " + ", ".join(enabled)
 
 
 def _route_label_map(graph) -> dict[str, tuple[str, str]]:
@@ -682,6 +757,7 @@ def _record_history_once(history_store, state_key: str, **entry) -> None:
         entry["metric"],
         entry.get("budget_used"),
         tuple(tuple(route) for route in entry.pop("blocked_routes", [])),
+        entry.get("note", ""),
         entry.get("status", "success"),
     )
     if st.session_state.get(state_key) == route_signature:

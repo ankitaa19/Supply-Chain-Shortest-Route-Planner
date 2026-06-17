@@ -7,6 +7,7 @@ from typing import Iterable
 
 from .dijkstra import dijkstra, PathResult
 from .graph import WeightedGraph
+from .history import RouteCache
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,9 @@ class ShipmentRequest:
     metric: str = "cost"
     budget: float | None = None
     blocked_routes: Iterable[tuple[str, str]] | None = None
+    season: str = "Summer"
+    apply_clearance_delays: bool = False
+    apply_region_delays: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,7 @@ class ShipmentResult:
 def batch_plan_routes(
     graph: WeightedGraph,
     shipments: list[ShipmentRequest],
+    route_cache: RouteCache | None = None,
 ) -> list[ShipmentResult]:
     """Optimize routes for multiple shipments simultaneously.
 
@@ -50,15 +55,19 @@ def batch_plan_routes(
 
     for shipment in shipments:
         try:
+            shipment_graph = graph.with_route_conditions(
+                season=shipment.season,
+                apply_clearance_delays=shipment.apply_clearance_delays,
+                apply_region_delays=shipment.apply_region_delays,
+            )
+
             # Check if budget constraint is provided
             if shipment.budget is not None:
                 # Try to find a route within budget
-                path_result = dijkstra(
-                    graph,
-                    shipment.source,
-                    shipment.destination,
-                    metric=shipment.metric,
-                    blocked_routes=shipment.blocked_routes,
+                path_result = _optimize_shipment(
+                    shipment_graph,
+                    shipment,
+                    route_cache,
                 )
 
                 if path_result.report["total_cost"] > shipment.budget:
@@ -91,12 +100,10 @@ def batch_plan_routes(
                     )
             else:
                 # No budget constraint, just optimize
-                path_result = dijkstra(
-                    graph,
-                    shipment.source,
-                    shipment.destination,
-                    metric=shipment.metric,
-                    blocked_routes=shipment.blocked_routes,
+                path_result = _optimize_shipment(
+                    shipment_graph,
+                    shipment,
+                    route_cache,
                 )
 
                 result = ShipmentResult(
@@ -131,3 +138,39 @@ def batch_plan_routes(
         results.append(result)
 
     return results
+
+
+def _optimize_shipment(
+    graph: WeightedGraph,
+    shipment: ShipmentRequest,
+    route_cache: RouteCache | None,
+) -> PathResult:
+    if route_cache is None:
+        return dijkstra(
+            graph,
+            shipment.source,
+            shipment.destination,
+            metric=shipment.metric,
+            blocked_routes=shipment.blocked_routes,
+        )
+
+    return route_cache.get_or_compute(
+        graph,
+        shipment.source,
+        shipment.destination,
+        shipment.metric,
+        shipment.blocked_routes,
+        lambda: dijkstra(
+            graph,
+            shipment.source,
+            shipment.destination,
+            metric=shipment.metric,
+            blocked_routes=shipment.blocked_routes,
+        ),
+        constraints={
+            "budget": shipment.budget,
+            "season": shipment.season,
+            "apply_clearance_delays": shipment.apply_clearance_delays,
+            "apply_region_delays": shipment.apply_region_delays,
+        },
+    )
