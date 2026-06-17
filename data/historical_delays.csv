@@ -1,0 +1,14 @@
+distance_km,delivery_time_hr,traffic,weather,delayed
+150,3.0,High,Clear,Yes
+170,3.5,Medium,Clear,No
+280,5.0,High,Rain,Yes
+410,7.0,Low,Clear,No
+470,8.0,Medium,Clear,No
+560,9.0,Medium,Rain,Yes
+600,10.0,Medium,Clear,No
+710,11.0,High,Clear,Yes
+810,13.0,Medium,Fog,Yes
+930,14.0,Low,Clear,No
+1050,16.0,Medium,Fog,Yes
+1120,18.0,Medium,Rain,Yes
+1500,24.0,High,Fog,Yes
